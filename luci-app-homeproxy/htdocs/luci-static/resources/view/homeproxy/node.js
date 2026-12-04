@@ -251,13 +251,17 @@ function parseShareLink(uri, features) {
 
 			break;
 		case 'hysteria2':
-		case 'hy2':
+		case 'hy2': {
 			/* https://v2.hysteria.network/docs/developers/URI-Scheme/ */
 			url = new URL('http://' + uri[1]);
 			params = url.searchParams;
 
 			if (!features.with_quic)
 				return null;
+
+			const pin = params.getAll('pinSHA256').pop();
+			if (pin && !/^(?:[0-9a-f]{64}|(?:[0-9a-f]{2}:){31}[0-9a-f]{2})$/i.test(pin))
+				throw new TypeError(_('Invalid TLS certificate SHA-256 fingerprint.'));
 
 			config = {
 				label: url.hash ? decodeURIComponent(url.hash.slice(1)) : null,
@@ -272,10 +276,12 @@ function parseShareLink(uri, features) {
 				hysteria_obfs_password: params.get('obfs-password'),
 				tls: '1',
 				tls_insecure: firstInsecure(params.get('insecure'), params.get('allowInsecure')),
-				tls_sni: params.get('sni')
+				tls_sni: params.get('sni'),
+				tls_cert_sha256: pin ? pin.replace(/:/g, '').toLowerCase() : null
 			};
 
 			break;
+		}
 		case 'socks':
 		case 'socks4':
 		case 'socks4a':

@@ -1,0 +1,48 @@
+.mdm-actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: .5rem;
+	margin-block: .75rem;
+}
+
+.mdm-actions.right {
+	justify-content: flex-end;
+}
+
+#mdm-disk {
+	inline-size: auto;
+	max-inline-size: 100%;
+}
+
+.mdm-table-scroll {
+	max-inline-size: 100%;
+	overflow-x: auto;
+}
+
+table.mdm-partitions {
+	display: table;
+	width: 100%;
+	table-layout: auto;
+	border-collapse: collapse;
+	font-variant-numeric: tabular-nums;
+}
+
+.mdm-partitions td,
+.mdm-partitions th {
+	overflow-wrap: anywhere;
+	vertical-align: middle;
+	border-bottom: 1px solid var(--line, var(--border-color-medium, #8886));
+	padding: .4rem .55rem;
+}
+
+.mdm-field[hidden] {
+	display: none;
+}
+
+.mdm-log {
+	max-height: 45vh;
+	overflow: auto;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
