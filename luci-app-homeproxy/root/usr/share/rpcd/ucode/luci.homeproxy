@@ -581,6 +581,7 @@ const methods = {
 				runtime_timeout: 'runtime_timeout',
 				delay_timeout: 'delay_timeout',
 				delay_failed: 'delay_failed',
+				test_busy: 'test_busy',
 				backend_execution_failed: 'backend_execution_failed'
 			};
 			const probe_url_encoded = 'https%3A%2F%2Fcp.cloudflare.com%2Fgenerate_204';
@@ -837,13 +838,22 @@ const methods = {
 				return { results: map(slots, (slot) => slot.result) };
 
 			system(`/bin/mkdir -p ${shellQuote(RUN_DIR)}`);
+			/* Wait briefly for a concurrent test to release the runtime lock.
+			   A bulk test and a per-row test, or two browser tabs, can start
+			   at the same time; failing immediately would misreport every
+			   node as a backend error. */
 			let lockfd = open(`${RUN_DIR}/latency-test.lock`, 'w', 0600);
-			if (!lockfd || lockfd.lock('xn') !== true) {
+			let got_lock = lockfd ? (lockfd.lock('xn') === true) : false;
+			for (let attempt = 0; !got_lock && attempt < 25; attempt++) {
+				sleep(200);
+				got_lock = lockfd ? (lockfd.lock('xn') === true) : false;
+			}
+			if (!got_lock) {
 				lockfd?.close();
 				for (let entry in entries)
 					entry.result = formatResult(entry.node, 'error', null, {
-						code: error_codes.runtime_prepare_failed,
-						message: 'another latency test is running or the runtime lock is unavailable'
+						code: error_codes.test_busy,
+						message: 'another latency test is still running'
 					});
 				return { results: map(slots, (slot) => slot.result) };
 			}

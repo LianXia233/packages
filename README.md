@@ -22,7 +22,7 @@
 | `luci-app-axonhub` | `20261125-r1` | axonhub 核心的 LuCI 管理界面与 OpenWrt 集成。 | [looplj/axonhub](https://github.com/looplj/axonhub) |
 | `luci-app-diskmanager` | `20261203-r1` | diskmanager 的 LuCI 管理界面与 OpenWrt 集成。 | [4IceG/luci-app-mini-diskmanager](https://github.com/4IceG/luci-app-mini-diskmanager) |
 | `luci-app-gecoosac` | `20261016-r1` | gecoosac 核心的 LuCI 管理界面与 OpenWrt 集成。 | [www.cnrouter.com](http://www.cnrouter.com) |
-| `luci-app-homeproxy` | `20261212-r2` | sing-box 核心的 LuCI 管理界面与 OpenWrt 集成。 | [VIKINGYFY/packages](https://github.com/VIKINGYFY/packages) |
+| `luci-app-homeproxy` | `20261212-r3` | sing-box 核心的 LuCI 管理界面与 OpenWrt 集成。 | [VIKINGYFY/packages](https://github.com/VIKINGYFY/packages) |
 | `luci-app-upnp` | `20261121-r7` | UPnP IGD、PCP/NAT-PMP 端口映射管理与状态查看。 | [immortalwrt/luci](https://github.com/immortalwrt/luci/tree/master/applications/luci-app-upnp) |
 | `luci-app-wolultra` | `20261016-r1` | wol 功能的 LuCI 管理界面与 OpenWrt 集成。 | [VIKINGYFY/packages](https://github.com/VIKINGYFY/packages) |
 
@@ -33,6 +33,8 @@
 节点的「节点 DNS」手动设置优先于订阅 DNS；未设置时按「使用机场 DNS」开关选择订阅 DNS 或国内回退 DNS。节点编辑窗口会只读回显「订阅 DNS」与「实际生效的节点 DNS」。
 
 Clash/Mihomo 订阅的节点既支持标准 JSON 风格的 `{ "name": ... }`，也支持 YAML 紧凑映射风格的 `{name: ..., port: 443, tls: true}`；后者键值不加引号，属于合法 YAML 但不是合法 JSON，插件会按 YAML 语义解析并还原布尔、整数、列表与嵌套映射类型。
+
+节点延迟测试使用临时 sing-box 运行时，并由独占锁避免并发冲突。若已有测试在运行，新请求会短暂等待；等待超时后显示「已有测试正在运行」，不再误报为后端执行失败。
 
 ## 核心与依赖来源
 

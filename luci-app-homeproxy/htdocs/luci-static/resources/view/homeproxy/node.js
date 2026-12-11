@@ -583,9 +583,11 @@ function resolveNodeLatencyResult(result) {
 
 function getNodeLatencyErrorText(error_code) {
 	switch (error_code) {
+	case 'test_busy':
+	case 'runtime_prepare_failed':
+		return _('Another test is running');
 	case 'backend_execution_failed':
 	case 'runtime_launch_failed':
-	case 'runtime_prepare_failed':
 		return _('Backend execution failed');
 	case 'delay_failed':
 		return _('Probe failed');

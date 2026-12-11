@@ -242,6 +242,10 @@ msgstr "BBR"
 msgid "Backend execution failed"
 msgstr "后端执行失败"
 
+#: luci-app-homeproxy/htdocs/luci-static/resources/view/homeproxy/node.js:588
+msgid "Another test is running"
+msgstr "已有测试正在运行"
+
 #: luci-app-homeproxy/htdocs/luci-static/resources/view/homeproxy/status.js:20
 msgid "Baidu"
 msgstr "百度"
