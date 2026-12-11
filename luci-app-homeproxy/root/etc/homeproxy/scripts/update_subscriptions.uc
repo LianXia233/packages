@@ -1015,46 +1015,6 @@ function parse_uri(uri) {
 	return config;
 }
 
-function parse_mihomo_yaml(text) {
-	if (isEmpty(text) || type(text) !== 'string')
-		return null;
-
-	let in_proxies = false;
-	let proxies = [];
-	for (let line in split(text, '\n')) {
-		line = trim(line);
-		if (line === 'proxies:' || match(line, /^proxies:\s*$/)) {
-			in_proxies = true;
-			continue;
-		}
-		if (!in_proxies)
-			continue;
-
-		if (!line)
-			continue;
-
-		if (match(line, /^\w+:\s*$/) && line !== '-')
-			break;
-
-		const m = match(line, /^-\s*(\{.*\})\s*$/);
-		if (!m)
-			continue;
-
-		let obj;
-		try {
-			obj = json(m[1]);
-		} catch(e) {
-			obj = yaml_flow_map(m[1]);
-		}
-		if (obj) {
-			obj.nodetype = 'mihomo';
-			push(proxies, obj);
-		}
-	}
-
-	return length(proxies) ? proxies : null;
-}
-
 /* Provider DNS parsing start */
 /* V2Board-style panels negotiate the subscription format through the
    User-Agent or an explicit flag parameter. The default "homeproxy" UA
@@ -1192,6 +1152,46 @@ function yaml_flow_map(value) {
 			obj[key] = yaml_flow_scalar(substr(pair, sep + 1));
 	}
 	return length(keys(obj)) ? obj : null;
+}
+
+function parse_mihomo_yaml(text) {
+	if (isEmpty(text) || type(text) !== 'string')
+		return null;
+
+	let in_proxies = false;
+	let proxies = [];
+	for (let line in split(text, '\n')) {
+		line = trim(line);
+		if (line === 'proxies:' || match(line, /^proxies:\s*$/)) {
+			in_proxies = true;
+			continue;
+		}
+		if (!in_proxies)
+			continue;
+
+		if (!line)
+			continue;
+
+		if (match(line, /^\w+:\s*$/) && line !== '-')
+			break;
+
+		const m = match(line, /^-\s*(\{.*\})\s*$/);
+		if (!m)
+			continue;
+
+		let obj;
+		try {
+			obj = json(m[1]);
+		} catch(e) {
+			obj = yaml_flow_map(m[1]);
+		}
+		if (obj) {
+			obj.nodetype = 'mihomo';
+			push(proxies, obj);
+		}
+	}
+
+	return length(proxies) ? proxies : null;
 }
 
 const provider_dns_keys = ['proxy-server-nameserver', 'nameserver', 'default-nameserver'];
