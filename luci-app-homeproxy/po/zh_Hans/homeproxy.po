@@ -2552,3 +2552,27 @@ msgstr "有效端口范围（port1:port2）"
 #: luci-app-homeproxy/htdocs/luci-static/resources/view/homeproxy/client.js:539
 msgid "valid port value"
 msgstr "有效端口值"
+
+#: luci-app-homeproxy/htdocs/luci-static/resources/view/homeproxy/node.js:1021
+msgid "Domestic fallback"
+msgstr "国内回退 DNS"
+
+#: luci-app-homeproxy/htdocs/luci-static/resources/view/homeproxy/node.js:1012
+msgid "Effective node DNS"
+msgstr "实际生效的节点 DNS"
+
+#: luci-app-homeproxy/htdocs/luci-static/resources/view/homeproxy/node.js:1007
+msgid "Not delivered"
+msgstr "订阅未下发"
+
+#: luci-app-homeproxy/htdocs/luci-static/resources/view/homeproxy/node.js:1005
+msgid "Resolver delivered by the subscription for this node server domain."
+msgstr "订阅为该节点服务器域名下发的解析器。"
+
+#: luci-app-homeproxy/htdocs/luci-static/resources/view/homeproxy/node.js:1013
+msgid "Resolver actually used for this node server domain."
+msgstr "该节点服务器域名实际使用的解析器。"
+
+#: luci-app-homeproxy/htdocs/luci-static/resources/view/homeproxy/node.js:1004
+msgid "Subscription DNS"
+msgstr "订阅 DNS"

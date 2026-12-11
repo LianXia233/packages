@@ -1056,6 +1056,24 @@ function parse_mihomo_yaml(text) {
 }
 
 /* Provider DNS parsing start */
+/* V2Board-style panels negotiate the subscription format through the
+   User-Agent or an explicit flag parameter. The default "homeproxy" UA
+   yields a bare node list without any dns section, so ask for Clash YAML
+   when provider DNS is enabled. Panel-generated flags always win. */
+function provider_dns_url(url) {
+	if (isEmpty(url) || !match(url, /[?&]token=/))
+		return url;
+	if (match(url, /[?&]flag=/))
+		return url;
+	return url + (match(url, /\?/) ? '&' : '?') + 'flag=clash';
+}
+
+function provider_dns_user_agent(ua) {
+	if (!isEmpty(ua) && match(lc(ua), /clash|mihomo|stash/))
+		return ua;
+	return 'clash';
+}
+
 function strip_yaml_comment(value) {
 	let quote = null, i = 0;
 	while (i < length(value)) {
@@ -1272,6 +1290,16 @@ function parse_provider_dns(text) {
 	return servers;
 }
 
+function parse_provider_dns_response(text) {
+	let server = parse_provider_dns(text);
+	if (isEmpty(server)) {
+		const decoded = decodeBase64Str(text);
+		if (!isEmpty(decoded))
+			server = parse_provider_dns(decoded);
+	}
+	return server;
+}
+
 /* Prefer encrypted transports for node domains: DoH > DoH3 > DoT > QUIC >
    plain TCP/UDP > a bare IP (plain UDP:53). */
 function provider_dns_rank(server) {
@@ -1371,18 +1399,20 @@ function main() {
 				continue;
 			}
 
-			/* Provider DNS is read from the same response the nodes come from.
-			   Base64-wrapped Clash configs are supported by the node parser,
-			   so try the decoded body before giving up. No extra request is
-			   made; when nothing is delivered the client falls back to a
-			   domestic DoH resolver. */
+			/* Provider DNS normally comes from the same response as the nodes.
+			   Panels using UA-based format negotiation only include the dns
+			   section in their Clash YAML variant, so retry with an explicit
+			   clash flag/UA when the primary response carries no DNS. */
 			let provider_dns = null;
 			if (fetch_provider_dns === '1') {
-				provider_dns = parse_provider_dns(res);
+				provider_dns = parse_provider_dns_response(res);
 				if (isEmpty(provider_dns)) {
-					const decoded = decodeBase64Str(res);
-					if (!isEmpty(decoded))
-						provider_dns = parse_provider_dns(decoded);
+					const dns_url = provider_dns_url(url);
+					if (dns_url !== url) {
+						const dns_res = wGET(dns_url, provider_dns_user_agent(user_agent), update_proxy);
+						if (!isEmpty(dns_res))
+							provider_dns = parse_provider_dns_response(dns_res);
+					}
 				}
 			}
 

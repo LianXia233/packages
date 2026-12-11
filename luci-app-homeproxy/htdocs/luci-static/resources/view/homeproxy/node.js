@@ -1001,6 +1001,28 @@ function renderNodeSettings(section, data, features, main_node, node_latency_row
 		return true;
 	};
 
+	o = s.option(form.DummyValue, '_provider_dns_server', _('Subscription DNS'),
+		_('Resolver delivered by the subscription for this node server domain.'));
+	o.cfgvalue = function(section_id) {
+		return uci.get('homeproxy', section_id, 'provider_dns_server') || _('Not delivered');
+	};
+	o.depends({'type': 'direct', '!reverse': true});
+	o.modalonly = true;
+
+	o = s.option(form.DummyValue, '_effective_node_dns', _('Effective node DNS'),
+		_('Resolver actually used for this node server domain.'));
+	o.cfgvalue = function(section_id) {
+		const manual = uci.get('homeproxy', section_id, 'node_dns_server');
+		if (manual)
+			return manual;
+		const provider = uci.get('homeproxy', section_id, 'provider_dns_server');
+		if (provider && uci.get('homeproxy', 'subscription', 'fetch_provider_dns') !== '0')
+			return provider;
+		return _('Domestic fallback');
+	};
+	o.depends({'type': 'direct', '!reverse': true});
+	o.modalonly = true;
+
 	o = s.option(form.Value, 'username', _('Username'));
 	o.depends('type', 'http');
 	o.depends('type', 'socks');
