@@ -1015,58 +1015,6 @@ function parse_uri(uri) {
 	return config;
 }
 
-/* YAML flow mapping values are untyped scalars; restore the few types the
-   node converter compares strictly (bool/int). Everything else stays a
-   string, which is also what the JSON path produces for quoted values. */
-function yaml_flow_scalar(value) {
-	value = trim(strip_yaml_comment(trim(value || '')));
-	if (match(value, /^".*"$/) || match(value, /^'.*'$/))
-		return yaml_scalar(value);
-	if (value === 'true')
-		return true;
-	if (value === 'false')
-		return false;
-	if (value === 'null' || value === '~')
-		return null;
-	if (match(value, /^-?\d+$/))
-		return int(value);
-	if (match(value, /^\[.*\]$/))
-		return map(yaml_list(value), (item) => yaml_flow_scalar(item));
-	if (match(value, /^\{.*\}$/)) {
-		const nested = {};
-		for (let pair in split_yaml_list(substr(value, 1, length(value) - 2))) {
-			const sep = index(pair, ':');
-			if (sep <= 0)
-				continue;
-			const key = yaml_scalar(substr(pair, 0, sep));
-			if (!isEmpty(key))
-				nested[key] = yaml_flow_scalar(substr(pair, sep + 1));
-		}
-		return nested;
-	}
-	return value;
-}
-
-/* Parse Clash/Mihomo flow mappings: {name: example, port: 443, tls: true}
-   Such mappings are valid YAML but not JSON (unquoted keys/values), so the
-   JSON parser rejects them and the nodes are silently dropped. */
-function yaml_flow_map(value) {
-	value = trim(strip_yaml_comment(trim(value || '')));
-	if (!match(value, /^\{.*\}$/))
-		return null;
-
-	const obj = {};
-	for (let pair in split_yaml_list(substr(value, 1, length(value) - 2))) {
-		const sep = index(pair, ':');
-		if (sep <= 0)
-			continue;
-		const key = yaml_scalar(substr(pair, 0, sep));
-		if (!isEmpty(key))
-			obj[key] = yaml_flow_scalar(substr(pair, sep + 1));
-	}
-	return length(keys(obj)) ? obj : null;
-}
-
 function parse_mihomo_yaml(text) {
 	if (isEmpty(text) || type(text) !== 'string')
 		return null;
@@ -1192,6 +1140,58 @@ function yaml_list(value) {
 			push(result, item);
 	}
 	return result;
+}
+
+/* YAML flow mapping values are untyped scalars; restore the few types the
+   node converter compares strictly (bool/int). Everything else stays a
+   string, which is also what the JSON path produces for quoted values. */
+function yaml_flow_scalar(value) {
+	value = trim(strip_yaml_comment(trim(value || '')));
+	if (match(value, /^".*"$/) || match(value, /^'.*'$/))
+		return yaml_scalar(value);
+	if (value === 'true')
+		return true;
+	if (value === 'false')
+		return false;
+	if (value === 'null' || value === '~')
+		return null;
+	if (match(value, /^-?\d+$/))
+		return int(value);
+	if (match(value, /^\[.*\]$/))
+		return map(yaml_list(value), (item) => yaml_flow_scalar(item));
+	if (match(value, /^\{.*\}$/)) {
+		const nested = {};
+		for (let pair in split_yaml_list(substr(value, 1, length(value) - 2))) {
+			const sep = index(pair, ':');
+			if (sep <= 0)
+				continue;
+			const key = yaml_scalar(substr(pair, 0, sep));
+			if (!isEmpty(key))
+				nested[key] = yaml_flow_scalar(substr(pair, sep + 1));
+		}
+		return nested;
+	}
+	return value;
+}
+
+/* Parse Clash/Mihomo flow mappings: {name: example, port: 443, tls: true}
+   Such mappings are valid YAML but not JSON (unquoted keys/values), so the
+   JSON parser rejects them and the nodes are silently dropped. */
+function yaml_flow_map(value) {
+	value = trim(strip_yaml_comment(trim(value || '')));
+	if (!match(value, /^\{.*\}$/))
+		return null;
+
+	const obj = {};
+	for (let pair in split_yaml_list(substr(value, 1, length(value) - 2))) {
+		const sep = index(pair, ':');
+		if (sep <= 0)
+			continue;
+		const key = yaml_scalar(substr(pair, 0, sep));
+		if (!isEmpty(key))
+			obj[key] = yaml_flow_scalar(substr(pair, sep + 1));
+	}
+	return length(keys(obj)) ? obj : null;
 }
 
 const provider_dns_keys = ['proxy-server-nameserver', 'nameserver', 'default-nameserver'];
