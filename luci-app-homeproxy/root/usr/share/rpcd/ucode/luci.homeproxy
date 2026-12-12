@@ -592,8 +592,11 @@ const methods = {
 			const dns_strategy = hpuci.get('homeproxy', 'config', 'ipv6_support') === '1' ?
 				'prefer_ipv6' : 'prefer_ipv4';
 			const reserved_controller_port = int(hpuci.get('homeproxy', 'infra', 'clash_api_port')) || 0;
-			const running_config = readClientConfig();
-			const tun = filter(running_config.inbounds || [], (inbound) => inbound.type === 'tun' && inbound.auto_redirect)[0];
+			/* Latency probes must stay on the direct path. Strip any inherited
+			   proxy variables and force curl to bypass proxies, so requests to
+			   the temporary controller are never routed through the main proxy. */
+			const direct_env = 'env -u http_proxy -u https_proxy -u all_proxy -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u ftp_proxy -u FTP_PROXY';
+			const no_proxy = '--noproxy "*"';
 
 			const formatResult = (node, state, latency_ms, err) => ({
 				node,
@@ -633,10 +636,6 @@ const methods = {
 
 			const buildProbeRuntime = (entries) => {
 				const runtime_root = RUN_DIR + '/latency-test';
-				const session_id = sprintf('%d-%d', time(), int(readfile('/proc/uptime') || '0'));
-				const session_dir = `${runtime_root}/${session_id}`;
-				const config_path = `${session_dir}/sing-box.json`;
-				const pid_path = `${session_dir}/sing-box.pid`;
 				const port_output = readCommand(sprintf(
 					'/usr/libexec/homeproxy-random-port %s 2>"/dev/null"',
 					shellQuote(reserved_controller_port)
@@ -644,6 +643,12 @@ const methods = {
 				const controller_port = int(trim(port_output || ''));
 				if (controller_port <= 0 || controller_port > 65535)
 					return { error: 'failed to allocate temporary controller port' };
+				/* Include the controller port in the session id so isolated
+				   per-node retries in the same second never share a directory. */
+				const session_id = sprintf('%d-%d-%d', time(), int(readfile('/proc/uptime') || '0'), controller_port);
+				const session_dir = `${runtime_root}/${session_id}`;
+				const config_path = `${session_dir}/sing-box.json`;
+				const pid_path = `${session_dir}/sing-box.pid`;
 
 				const config = {
 					log: { disabled: true },
@@ -656,8 +661,9 @@ const methods = {
 					route: {
 						final: 'direct-out',
 						auto_detect_interface: true,
-						/* Probe sockets must bypass the main core's TUN redirection. */
-						default_mark: tun ? (tun.auto_redirect_output_mark || 0x2024) : null,
+						/* Always use the standard sing-box auto-redirect output mark
+						   so probe sockets bypass any main core TUN and stay direct. */
+						default_mark: 0x2024,
 						default_domain_resolver: { server: 'local-dns', strategy: dns_strategy }
 					},
 					experimental: {
@@ -667,13 +673,16 @@ const methods = {
 					}
 				};
 
-				try {
-					for (let entry in entries) {
+				/* A single malformed node (e.g. conflicting ECH DNS) must not
+				   invalidate the whole batch. Reject only that node. */
+				const rejected = [];
+				for (let entry in entries) {
+					try {
 						push(entry.endpoint ? config.endpoints : config.outbounds, entry.outbound);
 						addECHDNS(config, entry.section, { server: 'local-dns', strategy: dns_strategy });
+					} catch (e) {
+						push(rejected, { entry, message: e.message || 'failed to render node outbound' });
 					}
-				} catch (e) {
-					return { error: e.message };
 				}
 
 				if (system(`/bin/mkdir -p ${shellQuote(session_dir)}`) !== 0)
@@ -689,7 +698,8 @@ const methods = {
 					config_path,
 					pid_path,
 					controller_port,
-					controller_url: `http://127.0.0.1:${controller_port}`
+					controller_url: `http://127.0.0.1:${controller_port}`,
+					rejected
 				};
 			};
 
@@ -706,7 +716,7 @@ const methods = {
 			const waitControllerReady = (runtime_meta) => {
 				for (let i = 0; i < 10; i++) {
 					if (getRuntimePid(runtime_meta)) {
-						const payload = readCommand(`/usr/bin/curl -fsS --connect-timeout 1 --max-time 1 ${shellQuote(runtime_meta.controller_url + '/version')} 2>"/dev/null"`);
+						const payload = readCommand(`${direct_env} /usr/bin/curl -fsS ${no_proxy} --connect-timeout 1 --max-time 1 ${shellQuote(runtime_meta.controller_url + '/version')} 2>"/dev/null"`);
 						if (trim(payload || ''))
 							return true;
 					}
@@ -769,7 +779,9 @@ const methods = {
 					);
 					entry.response_path = `${runtime_meta.session_dir}/${entry.tag}.json`;
 					push(commands, sprintf(
-						'/usr/bin/curl -fsS --connect-timeout 1 --max-time %d -o %s %s 2>"/dev/null" &',
+						'%s /usr/bin/curl -fsS %s --connect-timeout 1 --max-time %d -o %s %s 2>"/dev/null" &',
+						direct_env,
+						no_proxy,
 						int((delay_timeout_ms + 999) / 1000),
 						shellQuote(entry.response_path),
 						shellQuote(delay_endpoint)
@@ -863,28 +875,90 @@ const methods = {
 				lockfd.close();
 				lockfd = null;
 			};
-			const setPendingError = (state, code, message) => {
-				for (let entry in entries)
+			const setPendingError = (targets, state, code, message) => {
+				for (let entry in targets)
 					if (!entry.result)
 						entry.result = formatResult(entry.node, state, null, { code, message });
 			};
 
+			/* Probe one node in its own runtime. A node whose outbound breaks
+			   sing-box startup is then the only one that fails; healthy nodes
+			   in the same request are still measured. */
+			const probeEntryInIsolation = (entry) => {
+				const isolated_meta = buildProbeRuntime([entry]);
+				if (isolated_meta?.error) {
+					entry.result = formatResult(entry.node, 'error', null, {
+						code: error_codes.runtime_prepare_failed, message: isolated_meta.error
+					});
+					return;
+				}
+				for (let rejected in (isolated_meta.rejected || []))
+					rejected.entry.result = formatResult(rejected.entry.node, 'error', null, {
+						code: error_codes.invalid_outbound, message: rejected.message
+					});
+				if (entry.result)
+					return;
+
+				try {
+					if (!launchProbeRuntime(isolated_meta))
+						entry.result = formatResult(entry.node, 'error', null, {
+							code: error_codes.runtime_launch_failed, message: 'failed to launch isolated sing-box runtime'
+						});
+					else if (!waitControllerReady(isolated_meta))
+						entry.result = formatResult(entry.node, 'timeout', null, {
+							code: error_codes.runtime_timeout, message: 'isolated sing-box runtime did not become ready in time'
+						});
+					else
+						probeDelays(isolated_meta, [entry]);
+				} catch (e) {
+					entry.result = formatResult(entry.node, 'error', null, {
+						code: error_codes.backend_execution_failed, message: 'unexpected backend error during isolated latency test'
+					});
+				}
+				cleanupProbeRuntime(isolated_meta);
+			};
+
+			const markRejected = (meta) => {
+				for (let rejected in (meta.rejected || []))
+					rejected.entry.result = formatResult(rejected.entry.node, 'error', null, {
+						code: error_codes.invalid_outbound, message: rejected.message
+					});
+				return filter(entries, (entry) => !entry.result);
+			};
+
 			let runtime_meta = buildProbeRuntime(entries);
 			if (runtime_meta?.error) {
-				setPendingError('error', error_codes.runtime_prepare_failed, runtime_meta.error);
+				for (let entry in entries)
+					if (!entry.result)
+						probeEntryInIsolation(entry);
 				releaseLock();
 				return { results: map(slots, (slot) => slot.result) };
 			}
 
-			try {
-				if (!launchProbeRuntime(runtime_meta))
-					setPendingError('error', error_codes.runtime_launch_failed, 'failed to launch temporary sing-box runtime');
-				else if (!waitControllerReady(runtime_meta))
-					setPendingError('timeout', error_codes.runtime_timeout, 'temporary sing-box runtime did not become ready in time');
-				else
-					probeDelays(runtime_meta, entries);
-			} catch (e) {
-				setPendingError('error', error_codes.backend_execution_failed, 'unexpected backend error during latency test');
+			const active_entries = markRejected(runtime_meta);
+			if (length(active_entries)) {
+				let shared_ready = false;
+				try {
+					shared_ready = launchProbeRuntime(runtime_meta) && waitControllerReady(runtime_meta);
+				} catch (e) {
+					shared_ready = false;
+				}
+
+				if (shared_ready) {
+					try {
+						probeDelays(runtime_meta, active_entries);
+					} catch (e) {
+						setPendingError(active_entries, 'error', error_codes.backend_execution_failed,
+							'unexpected backend error during latency test');
+					}
+				} else {
+					/* The shared config was rejected at startup, likely by one
+					   malformed outbound. Isolate every node so the remaining
+					   healthy nodes are still measured. */
+					for (let entry in active_entries)
+						if (!entry.result)
+							probeEntryInIsolation(entry);
+				}
 			}
 
 			cleanupProbeRuntime(runtime_meta);
