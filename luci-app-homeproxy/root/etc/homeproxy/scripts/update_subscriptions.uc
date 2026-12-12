@@ -28,7 +28,8 @@ uci.load(uciconfig);
 
 const uciinfra = 'infra',
       ucinode = 'node',
-      ucisubscription = 'subscription';
+      ucisubscription = 'subscription',
+      ucidnsoverride = 'dns_override';
 
 const allow_insecure = uci.get(uciconfig, ucisubscription, 'allow_insecure') || '0',
       fetch_provider_dns = uci.get(uciconfig, ucisubscription, 'fetch_provider_dns') || '1',
@@ -1248,6 +1249,38 @@ function unique_values(values) {
 	return result;
 }
 
+/* Manual DNS overrides keyed by subscription URL hash. Each override is a
+   standalone section so several subscriptions can carry different resolvers. */
+function load_manual_dns_overrides() {
+	const overrides = {};
+	uci.foreach(uciconfig, ucidnsoverride, (section) => {
+		const hash = uci.get(uciconfig, section['.name'], 'subscription_hash');
+		if (isEmpty(hash))
+			return null;
+		const servers = uci.get(uciconfig, section['.name'], 'server') || [];
+		const bootstrap = uci.get(uciconfig, section['.name'], 'bootstrap') || [];
+		const proxy = [], boot = [];
+		for (let value in servers) {
+			value = trim(value);
+			if (!isEmpty(value) && usable_dns_server(value))
+				push(proxy, value);
+		}
+		for (let value in bootstrap) {
+			value = trim(value);
+			if (!isEmpty(value) && usable_dns_server(value))
+				push(boot, value);
+		}
+		overrides[hash] = {
+			proxy: unique_values(proxy),
+			nameserver: [],
+			bootstrap: unique_values(boot)
+		};
+	});
+	return overrides;
+}
+
+const manual_dns_overrides = load_manual_dns_overrides();
+
 function parse_provider_dns(text) {
 	if (isEmpty(text) || type(text) !== 'string')
 		return null;
@@ -1451,19 +1484,25 @@ function main() {
 				continue;
 			}
 
-			/* Provider DNS normally comes from the same response as the nodes.
-			   Panels using UA-based format negotiation only include the dns
-			   section in their Clash YAML variant, so retry with an explicit
-			   clash flag/UA when the primary response carries no DNS. */
+			/* A manual override wins over anything the subscription reports.
+			   Otherwise provider DNS normally comes from the same response as
+			   the nodes. Panels using UA-based format negotiation only include
+			   the dns section in their Clash YAML variant, so retry with an
+			   explicit clash flag/UA when the primary response carries no DNS. */
 			let provider_dns = null;
 			if (fetch_provider_dns === '1') {
-				provider_dns = parse_provider_dns_response(res);
-				if (isEmpty(provider_dns)) {
-					const dns_url = provider_dns_url(url);
-					if (dns_url !== url) {
-						const dns_res = wGET(dns_url, provider_dns_user_agent(user_agent), update_proxy);
-						if (!isEmpty(dns_res))
-							provider_dns = parse_provider_dns_response(dns_res);
+				if (groupHash in manual_dns_overrides) {
+					provider_dns = manual_dns_overrides[groupHash];
+					log(sprintf('Using manual DNS override for subscription %s.', groupHash));
+				} else {
+					provider_dns = parse_provider_dns_response(res);
+					if (isEmpty(provider_dns)) {
+						const dns_url = provider_dns_url(url);
+						if (dns_url !== url) {
+							const dns_res = wGET(dns_url, provider_dns_user_agent(user_agent), update_proxy);
+							if (!isEmpty(dns_res))
+								provider_dns = parse_provider_dns_response(dns_res);
+						}
 					}
 				}
 			}
