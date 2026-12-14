@@ -7,13 +7,13 @@
 
 'use strict';
 
-import { lstat, open, popen, readfile, rename, unlink, writefile } from 'fs';
+import { lstat, mkdtemp, open, popen, readfile, rename, rmdir, unlink, writefile } from 'fs';
 import { cursor } from 'uci';
 import { task } from 'uloop';
 
 import {
 	HP_DIR, RUN_DIR, addECHDNS, createNodeOutboundTags, domainListPath,
-	findDomainGroupConflict, isBinary, normalizeDomainList, removeBlankAttrs, renderEndpoint, renderOutbound,
+	findDomainGroupConflict, getTime, isBinary, normalizeDomainList, removeBlankAttrs, renderEndpoint, renderOutbound,
 	shellQuote, splitDomainList, validation
 } from '/etc/homeproxy/scripts/homeproxy.uc';
 
@@ -133,6 +133,26 @@ function readClientConfig() {
 	}
 }
 
+function readCommand(command) {
+	const fd = popen(command);
+	if (!fd)
+		return null;
+	const output = fd.read('all');
+	return fd.close() === 0 ? output : null;
+}
+
+function readNativeAPI(command) {
+	const config = readClientConfig();
+	const api = filter(config.services || [], (service) => service.type === 'api' && service.tag === 'api')[0];
+	const port = int(api?.listen_port);
+	if (port < 1 || port > 65535)
+		return null;
+	return readCommand(sprintf(
+		'BOX_API_SECRET=%s /usr/bin/timeout 5 /usr/bin/sing-box api --url http://127.0.0.1:%d %s 2>/dev/null',
+		shellQuote(api.secret || ''), port, command
+	));
+}
+
 const methods = {
 	tailscale_status: {
 		call: function() {
@@ -140,19 +160,8 @@ const methods = {
 			uci.load('homeproxy');
 			if (uci.get('homeproxy', 'tailscale', 'enabled') !== '1')
 				return { state: 'disabled' };
-			const config = readClientConfig();
-			const api = filter(config.services || [], (service) => service.type === 'api' && service.tag === 'api')[0];
-			const port = int(api?.listen_port);
-			if (!port || port < 1 || port > 65535)
-				return { state: 'unavailable' };
-			const fd = popen(sprintf(
-				'BOX_API_SECRET=%s /usr/bin/timeout 5 /usr/bin/sing-box api --url %s tailscale status 2>/dev/null',
-				shellQuote(api.secret || ''), shellQuote(`http://127.0.0.1:${port}`)
-			));
-			if (!fd)
-				return { state: 'unavailable' };
-			const output = fd.read('all') || '';
-			if (fd.close() !== 0)
+			const output = readNativeAPI('tailscale status');
+			if (!output)
 				return { state: 'unavailable' };
 			let active = false, result = { state: 'unavailable' };
 			for (let line in split(output, '\n')) {
@@ -525,18 +534,11 @@ const methods = {
 				return result;
 
 			/* Read all group selections and their histories in one local request. */
-			let proxies;
-			const port = int(uci.get('homeproxy', 'infra', 'clash_api_port'));
-			if (port > 0 && port <= 65535) {
-				const fd = popen(`/usr/bin/curl -fsS --connect-timeout 1 --max-time 2 --max-filesize 1048576 http://127.0.0.1:${port}/proxies 2>/dev/null`);
-				if (fd) {
-					const payload = fd.read('all');
-					if (fd.close() === 0)
-						try {
-							proxies = json(payload)?.proxies;
-						} catch (e) {}
-				}
-			}
+			let api_groups;
+			try {
+				const payload = readNativeAPI('group list --json');
+				api_groups = payload ? json(payload) : null;
+			} catch (e) {}
 			let node_ids = {};
 			for (let id, tag in createNodeOutboundTags(uci, 'homeproxy'))
 				node_ids[tag] = id;
@@ -544,16 +546,16 @@ const methods = {
 				node_ids['main-out'] = main_node;
 
 			function current(tag) {
-				const group = proxies?.[tag];
-				const selected = trim(group?.now || '');
+				const group = filter(api_groups || [], (entry) => entry.tag === tag)[0];
+				const selected = group?.selected;
 				if (!selected)
-					return { active: null, error: proxies ? 'missing_current_proxy' : 'clash_api_unavailable' };
+					return { active: null, error: api_groups ? 'missing_current_proxy' : 'api_unavailable' };
 				const legacy_id = match(selected, /^cfg-(.*)-out$/)?.[1];
-				const history = group.history?.[0];
+				const history = filter(group.items || [], (item) => item.tag === selected)[0];
 				return {
 					active: formatNode(node_ids[selected] || legacy_id || selected, selected),
-					latency_ms: type(history?.delay) in ['int', 'double'] ? history.delay : null,
-					measured_at: history?.time,
+					latency_ms: history?.urlTestTime ? (history.urlTestDelay || 0) : null,
+					measured_at: history?.urlTestTime ? getTime(history.urlTestTime) : null,
 					error: null
 				};
 			}
@@ -591,7 +593,10 @@ const methods = {
 			hpuci.load('homeproxy');
 			const dns_strategy = hpuci.get('homeproxy', 'config', 'ipv6_support') === '1' ?
 				'prefer_ipv6' : 'prefer_ipv4';
-			const reserved_controller_port = int(hpuci.get('homeproxy', 'infra', 'clash_api_port')) || 0;
+			/* sing-box 1.15 serves the Clash-compatible API through the `api` service,
+			   which the main instance listens on infra.dashboard_port. Avoid that port so
+			   a probe instance can never collide with the running core. */
+			const reserved_controller_port = int(hpuci.get('homeproxy', 'infra', 'dashboard_port')) || 0;
 			/* Latency probes must stay on the direct path. Strip any inherited
 			   proxy variables and force curl to bypass proxies, so requests to
 			   the temporary controller are never routed through the main proxy. */
@@ -666,11 +671,12 @@ const methods = {
 						default_mark: 0x2024,
 						default_domain_resolver: { server: 'local-dns', strategy: dns_strategy }
 					},
-					experimental: {
-						clash_api: {
-							external_controller: `127.0.0.1:${controller_port}`
-						}
-					}
+					services: [{
+						type: 'api',
+						tag: 'api',
+						listen: '127.0.0.1',
+						listen_port: controller_port
+					}]
 				};
 
 				/* A single malformed node (e.g. conflicting ECH DNS) must not
@@ -1074,11 +1080,6 @@ const methods = {
 			return { resources, update: resourceUpdateStatus() };
 		}
 	},
-	resources_update_status: {
-		call: function() {
-			return resourceUpdateStatus();
-		}
-	},
 	resources_update: {
 		call: function() {
 			const hpuci = cursor();
@@ -1094,8 +1095,8 @@ const methods = {
 	}
 };
 
-/* Network diagnostics run outside rpcd's event loop, including their subprocess waits. */
-for (let name in ['connection_check', 'node_latency_test', 'tailscale_status']) {
+/* Run subprocess calls outside rpcd's event loop to avoid interrupted pipe reads. */
+for (let name in ['connection_check', 'current_node_get', 'node_latency_test', 'tailscale_status', 'singbox_get_features']) {
 	const handler = methods[name].call;
 	methods[name].call = function(req) {
 		const worker = task(() => {
