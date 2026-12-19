@@ -44,11 +44,11 @@ Clash/Mihomo 订阅的节点既支持标准 JSON 风格的 `{ "name": ... }`，�
 
 | 软件包 | 版本 | 源码来源 |
 | --- | --- | --- |
-| `axonhub` | `20261216-r1` | [looplj/axonhub](https://github.com/looplj/axonhub) |
+| `axonhub` | `20261219-r1` | [looplj/axonhub](https://github.com/looplj/axonhub) |
 | `gecoosac` | `2.2.20251015-r1` | [www.cnrouter.com](http://www.cnrouter.com) |
-| `miniupnpd-nftables` | `20261215-r1` | [miniupnp/miniupnp](https://github.com/miniupnp/miniupnp) |
-| `miniupnpd-iptables` | `20261215-r1` | [miniupnp/miniupnp](https://github.com/miniupnp/miniupnp) |
-| `sing-box` | `1.15.0_beta1-r1` | [SagerNet/sing-box](https://github.com/SagerNet/sing-box) |
+| `miniupnpd-nftables` | `20261219-r1` | [miniupnp/miniupnp](https://github.com/miniupnp/miniupnp) |
+| `miniupnpd-iptables` | `20261219-r1` | [miniupnp/miniupnp](https://github.com/miniupnp/miniupnp) |
+| `sing-box` | `1.15.0_beta2-r1` | [SagerNet/sing-box](https://github.com/SagerNet/sing-box) |
 
 ## 自动维护
 
