@@ -2,7 +2,7 @@ Subject: [PATCH] routing: recover models and preserve eligible fallback routes
 
 --- a/internal/server/biz/channel.go
 +++ b/internal/server/biz/channel.go
-@@ -113,7 +113,8 @@ type ChannelServiceParams struct {
+@@ -114,7 +114,8 @@ type ChannelServiceParams struct {
  
  func NewChannelService(params ChannelServiceParams) *ChannelService {
  	svc := &ChannelService{
@@ -12,7 +12,7 @@ Subject: [PATCH] routing: recover models and preserve eligible fallback routes
  		AbstractService: &AbstractService{
  			db: params.Ent,
  		},
-@@ -164,6 +165,11 @@ func NewChannelService(params ChannelSer
+@@ -172,6 +173,11 @@ func NewChannelService(params ChannelSer
  	return svc
  }
  
@@ -24,7 +24,7 @@ Subject: [PATCH] routing: recover models and preserve eligible fallback routes
  func (svc *ChannelService) Stop() {
  	svc.enabledChannelsCache.Stop()
  }
-@@ -171,7 +177,8 @@ func (svc *ChannelService) Stop() {
+@@ -179,7 +185,8 @@ func (svc *ChannelService) Stop() {
  type ChannelService struct {
  	*AbstractService
  
@@ -721,7 +721,7 @@ Subject: [PATCH] routing: recover models and preserve eligible fallback routes
 +	result := make([]*ChannelModelsCandidate, 0, min(requiredCount, len(candidates))+len(quotaFallback))
  	if pinned != nil {
 -		fallbackCount := max(requiredCount-1, 0)
--		fallbackCandidates := s.sortCandidates(ctx, loadBalancer, remaining, req, fallbackCount, requiredCount, false)
+-		fallbackCandidates := s.sortCandidatesWithCursor(ctx, loadBalancer, remaining, req, fallbackCount, requiredCount, false, false)
 -		result := make([]*ChannelModelsCandidate, 0, 1+len(fallbackCandidates)+len(quotaFallback))
  		result = append(result, pinned)
 -		result = append(result, fallbackCandidates...)
@@ -735,7 +735,7 @@ Subject: [PATCH] routing: recover models and preserve eligible fallback routes
 +		preferred = remaining
  	}
 -
--	preferred := s.sortCandidates(ctx, loadBalancer, candidates, req, requiredCount, requiredCount, !selectAll)
+-	preferred := s.sortCandidatesWithCursor(ctx, loadBalancer, candidates, req, requiredCount, requiredCount, !selectAll, true)
 -	if len(quotaFallback) == 0 {
 -		return preferred, nil
 +	result = append(result,
@@ -1037,7 +1037,7 @@ Subject: [PATCH] routing: recover models and preserve eligible fallback routes
  
 --- a/internal/server/orchestrator/load_balancer.go
 +++ b/internal/server/orchestrator/load_balancer.go
-@@ -109,6 +109,16 @@ func requestedModelFromContext(ctx conte
+@@ -111,6 +111,16 @@ func requestedModelFromContext(ctx conte
  	return ""
  }
  
@@ -1054,7 +1054,7 @@ Subject: [PATCH] routing: recover models and preserve eligible fallback routes
  func contextWithRequestStream(ctx context.Context, stream bool) context.Context {
  	return context.WithValue(ctx, streamContextKey{}, stream)
  }
-@@ -233,9 +243,10 @@ func (lb *LoadBalancer) sortProduction(
+@@ -492,9 +502,10 @@ func (lb *LoadBalancer) sortProduction(
  		metrics, _ := lb.channelMetrics(ctx, c.Channel)
  
  		totalScore := 0.0
@@ -1067,7 +1067,7 @@ Subject: [PATCH] routing: recover models and preserve eligible fallback routes
  		}
  
  		scored[i] = candidateScore{
-@@ -359,9 +370,10 @@ func (lb *LoadBalancer) sortWithDebug(
+@@ -618,9 +629,10 @@ func (lb *LoadBalancer) sortWithDebug(
  		strategyScores := make([]StrategyScore, 0, len(lb.strategies))
  
  		// Apply all strategies and collect detailed scores
