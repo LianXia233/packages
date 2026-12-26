@@ -33,7 +33,8 @@ uci.load(uciconfig);
 const uciinfra = 'infra',
       ucimain = 'config',
       ucicontrol = 'control',
-      ucitalscale = 'tailscale';
+      ucitalscale = 'tailscale',
+      ucisubscription = 'subscription';
 
 const routing_mode = uci.get(uciconfig, ucimain, 'routing_mode') || 'bypass_mainland_china';
 
@@ -431,8 +432,12 @@ function parse_dnsserver_addr(server_addr, default_protocol, option) {
 		return bad('Enter a valid DNS server address.');
 	const scheme = match(server_addr, /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//);
 	const protocol = scheme ? lc(scheme[1]) : default_protocol;
-	if (!(protocol in ['udp', 'tcp', 'https', 'tls', 'quic']))
-		return bad('Use udp://, tcp://, https://, tls://, or quic://.');
+	/* h3 is DNS-over-HTTPS over QUIC and a first-class sing-box DNS server
+	   type. Subscriptions (mihomo proxy-server-nameserver) and the node
+	   editor both accept it, so leaving it out here made such a resolver
+	   pass validation and then get dropped at config generation. */
+	if (!(protocol in ['udp', 'tcp', 'https', 'h3', 'tls', 'quic']))
+		return bad('Use udp://, tcp://, https://, h3://, tls://, or quic://.');
 	let target = scheme ? substr(server_addr, length(scheme[0])) : server_addr;
 	if (!scheme && index(target, ':') >= 0 && validation('ip6addr', target))
 		target = `[${target}]`;
@@ -445,15 +450,16 @@ function parse_dnsserver_addr(server_addr, default_protocol, option) {
 		return bad('Enter a valid DNS server address.');
 	if (port && (int(port) < 1 || int(port) > 65535))
 		return bad('Use a port from 1 to 65535.');
-	if (protocol !== 'https' && path && path !== '/')
-		return bad('Only https:// supports a DNS URL path or query.');
+	const https_like = (protocol === 'https' || protocol === 'h3');
+	if (!https_like && path && path !== '/')
+		return bad('Only https:// and h3:// support a DNS URL path or query.');
 	if (path && substr(path, 0, 1) === '?')
 		path = '/dns-query' + path;
 	return {
 		type: protocol,
 		server: host,
 		server_port: port ? int(port) : null,
-		path: protocol === 'https' && path !== '/' ? path : null
+		path: https_like && path !== '/' ? path : null
 	};
 }
 

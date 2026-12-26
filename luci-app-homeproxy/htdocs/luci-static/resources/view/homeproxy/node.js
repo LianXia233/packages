@@ -83,6 +83,12 @@ function isValidDnsServer(value) {
 	return /^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$/.test(host);
 }
 
+/* Same rule as effective_node_dns() in generate_client.uc: an unset switch
+   counts as on, and only the literal '1' honours subscription DNS. */
+function isProviderDnsEnabled() {
+	return (uci.get('homeproxy', 'subscription', 'fetch_provider_dns') || '1') === '1';
+}
+
 function validateCronField(field, minimum, maximum) {
 	return field.split(',').every((item) => {
 		const parts = item.split('/');
@@ -508,7 +514,7 @@ function renderNodeSettings(section, data, features, main_node, latency) {
 		if (manual)
 			return manual;
 		const provider = uci.get('homeproxy', section_id, 'provider_dns_server');
-		if (provider && uci.get('homeproxy', 'subscription', 'fetch_provider_dns') !== '0')
+		if (provider && isProviderDnsEnabled())
 			return provider;
 		return _('Domestic fallback');
 	};

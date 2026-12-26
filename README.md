@@ -27,14 +27,16 @@
 | `luci-app-axonhub` | `20261225-r1` | axonhub 核心的 LuCI 管理界面与 OpenWrt 集成。 | [looplj/axonhub](https://github.com/looplj/axonhub) |
 | `luci-app-diskmanager` | `20261203-r1` | diskmanager 的 LuCI 管理界面与 OpenWrt 集成。 | [4IceG/luci-app-mini-diskmanager](https://github.com/4IceG/luci-app-mini-diskmanager) |
 | `luci-app-gecoosac` | `20261016-r1` | gecoosac 核心的 LuCI 管理界面与 OpenWrt 集成。 | [www.cnrouter.com](http://www.cnrouter.com) |
-| `luci-app-homeproxy` | `20261216-r5` | sing-box 核心的 LuCI 管理界面与 OpenWrt 集成。 | [VIKINGYFY/packages](https://github.com/VIKINGYFY/packages) |
+| `luci-app-homeproxy` | `20261216-r6` | sing-box 核心的 LuCI 管理界面与 OpenWrt 集成。 | [VIKINGYFY/packages](https://github.com/VIKINGYFY/packages) |
 | `luci-app-magpie` | `20261225-r1` | Magpie AI 网关的 LuCI 管理界面与 OpenWrt 集成。 | [yetone/magpie](https://github.com/yetone/magpie) |
 | `luci-app-upnp` | `20261121-r7` | UPnP IGD、PCP/NAT-PMP 端口映射管理与状态查看。 | [immortalwrt/luci](https://github.com/immortalwrt/luci/tree/master/applications/luci-app-upnp) |
 | `luci-app-wolultra` | `20261016-r1` | wol 功能的 LuCI 管理界面与 OpenWrt 集成。 | [VIKINGYFY/packages](https://github.com/VIKINGYFY/packages) |
 
 ### HomeProxy 订阅 DNS
 
-启用「使用机场 DNS」后，HomeProxy 会从订阅的 Clash/Mihomo 配置中读取 `proxy-server-nameserver`、`nameserver` 与 `default-nameserver`，用于解析节点的服务器域名。部分 V2Board 系订阅会按 User-Agent 分流：默认的 `homeproxy` 标识只返回节点串，不包含 DNS 段。此时插件会为带有 `token=` 的订阅地址追加 `flag=clash`，并以 Clash 标识请求同一地址以获取 DNS，节点列表仍按原响应解析。
+启用「使用机场 DNS」后，HomeProxy 会从订阅的 Clash/Mihomo 配置中读取 `proxy-server-nameserver`、`nameserver` 与 `default-nameserver`，用于解析节点的服务器域名。其中 `proxy-server-nameserver` 优先——它是机场专门用来解析节点域名的解析器，常见为机场自建的 DoH；`nameserver` 只在前者缺失时使用；`default-nameserver` 用于引导解析解析器自身的域名。
+
+部分 V2Board 系面板会按客户端标识下发不同的模板：默认的 `homeproxy` 标识只返回节点串，不含 DNS 段；`flag=clash` 是给老 Clash 客户端的旧模板，其中往往只有公共 DNS；`flag=meta` 才是 Mihomo 系客户端拿到的模板，带上述节点专用解析器。因此插件会为带有 `token=` 的订阅地址先追加 `flag=meta` 请求 DNS，取不到再退回 `flag=clash`，节点列表仍按原响应解析。订阅地址里已经带有 `flag=` 时按原样请求，不做改写。
 
 节点的「节点 DNS」手动设置优先于订阅 DNS；未设置时按「使用机场 DNS」开关选择订阅 DNS 或国内回退 DNS。节点编辑窗口会只读回显「订阅 DNS」与「实际生效的节点 DNS」。
 

@@ -182,163 +182,27 @@ function fetchSubscription(url, ua, proxyUrl) {
 	const content = trim(output);
 	return content ? { content } : { error: 'empty response' };
 };
-function collectSubscriptions() {
-	const seen_urls = {};
-	for (let configured_url in subscription_urls) {
-		const url = replace(configured_url, /#.*$/, '');
-		const source = subscription_origin(url);
-		if (seen_urls[url]) {
-			log(sprintf('Skipping duplicate subscription %s.', source));
-			continue;
-		}
-		seen_urls[url] = true;
-		const groupHash = md5(url);
-		node_cache[groupHash] = {};
-		const seen_configs = {};
-		reconcile_group[groupHash] = false;
-		log_node_detail(sprintf('%s Subscription %s', getTime(), source));
-
-		try {
-			const response = fetchSubscription(url, user_agent, update_proxy);
-			if (response.error) {
-				const reason = sprintf('Download failed (%s). Existing nodes preserved.', response.error);
-				log(sprintf('Subscription %s: %s', source, reason));
-				log_node_detail('  ' + reason);
-				continue;
-			}
-
-			/* A manual override wins over anything the subscription reports.
-			   Otherwise provider DNS normally comes from the same response as
-			   the nodes. Panels using UA-based format negotiation only include
-			   the dns section in their Clash YAML variant, so retry with an
-			   explicit clash flag/UA when the primary response carries no DNS. */
-			let provider_dns = null;
-			if (fetch_provider_dns === '1') {
-				if (groupHash in manual_dns_overrides) {
-					provider_dns = manual_dns_overrides[groupHash];
-					log(sprintf('Using manual DNS override for subscription %s.', groupHash));
-				} else {
-					provider_dns = parse_provider_dns_response(response.content);
-					if (isEmpty(provider_dns)) {
-						const dns_url = provider_dns_url(url);
-						if (dns_url !== url) {
-							const dns_response = fetchSubscription(dns_url, provider_dns_user_agent(user_agent), update_proxy);
-							if (!dns_response.error && !isEmpty(dns_response.content))
-								provider_dns = parse_provider_dns_response(dns_response.content);
-						}
-					}
-				}
-			}
-
-			const nodes = decodeSubscription(response.content, true);
-
-			let count = 0, invalid = 0, filtered = 0, duplicate = 0;
-			node_rejections = {};
-			const label_occurrences = {};
-			let position = 0;
-			for (let node in nodes) {
-				position++;
-				node_rejection = null;
-				try {
-					let config;
-					if (!isEmpty(node))
-						config = parseSubscriptionNode(node, sing_features, reject_node);
-					if (isEmpty(config)) {
-						invalid++;
-						const label = type(node) === 'object' && (node.name || node.remarks);
-						log_node_detail(sprintf('  Invalid entry #%d%s: %s.', position,
-							label ? ' (' + substr(sprintf('%s', label), 0, 160) + ')' : '',
-							node_rejection || 'unsupported or invalid node'));
-						continue;
-					}
-					config.tls_utls = realityFingerprint(config, sing_features.with_utls);
-
-					const label = config.label;
-					config.label = null;
-					apply_provider_dns(config, provider_dns);
-					const confHash = md5(sprintf('%J', config));
-					config.label = label;
-
-					if (filter_check(config.label)) {
-						filtered++;
-						log_node_detail('  Filtered: ' + describe_node(config));
-					} else if (seen_configs[confHash]) {
-						duplicate++;
-						log_node_detail('  Duplicate: ' + describe_node(config));
-					} else {
-						const occurrence = (label_occurrences[label] || 0) + 1;
-						label_occurrences[label] = occurrence;
-						const nameHash = md5(groupHash + ':' + label +
-							(occurrence > 1 ? ':' + occurrence : ''));
-
-						if (node_cache[groupHash][nameHash]) {
-							duplicate++;
-							log_node_detail('  Duplicate: ' + describe_node(config));
-							continue;
-						}
-
-						/* An explicit value from the subscription wins; the
-						   global switch is only a fallback for sources that do
-						   not express a preference. Non-TLS nodes are always
-						   stored as '0' so a stale '1' cannot survive. */
-						if (config.tls !== '1') {
-							config.tls_insecure = '0';
-						} else if (config.tls_insecure !== '1' && config.tls_insecure !== '0') {
-							config.tls_insecure = (allow_insecure === '1') ? '1' : '0';
-						}
-						if (config.type in ['vless', 'vmess'] && isEmpty(config.packet_encoding))
-							config.packet_encoding = packet_encoding;
-
-						config.grouphash = groupHash;
-						config.__section_id = nameHash;
-						push(node_result, config);
-						seen_configs[confHash] = true;
-						node_cache[groupHash][nameHash] = config;
-
-						count++;
-						log_node_detail('  Accepted: ' + describe_node(config));
-					}
-				} catch (e) {
-					invalid++;
-					reject_node('node parsing error');
-					log_node_detail(sprintf('  Invalid entry #%d: node parsing error.', position));
-				}
-			}
-			reconcile_group[groupHash] = invalid === 0;
-
-			const reasons = map(keys(node_rejections), (reason) => sprintf('%s: %d', reason, node_rejections[reason]));
-			const summary = sprintf('%d/%d accepted, %d invalid, %d filtered, %d duplicate.%s%s',
-				count, length(nodes), invalid, filtered, duplicate,
-				length(reasons) ? ' Reasons: ' + join(', ', reasons) + '.' : '',
-				!count || invalid ? ' Preserving unmatched nodes.' : '');
-			log(sprintf('Subscription %s: %s', source, summary));
-			log_node_detail('  ' + summary);
-			log_node_detail('');
-		} catch (e) {
-			log_error(sprintf('Failed to process subscription %s', source), e);
-			log_node_detail('  Failed to process subscription. Existing unmatched nodes preserved.');
-		}
-	}
-
-}
 
 /* Provider DNS parsing start */
 /* V2Board-style panels negotiate the subscription format through the
-   User-Agent or an explicit flag parameter. The default "homeproxy" UA
-   yields a bare node list without any dns section, so ask for Clash YAML
-   when provider DNS is enabled. Panel-generated flags always win. */
-function provider_dns_url(url) {
+   User-Agent or an explicit flag parameter, and a flag wins over the UA.
+   The default "homeproxy" UA yields a bare node list without any dns
+   section. `flag=meta` is the template Mihomo clients get: its
+   proxy-server-nameserver is the resolver the airport runs for its own node
+   domains, often a private DoH. The `flag=clash` template serves the
+   original Clash client and tends to list public resolvers only, so it is
+   the fallback. A flag already in the URL came from the panel: keep it. */
+function provider_dns_url(url, flag) {
 	if (isEmpty(url) || !match(url, /[?&]token=/))
 		return url;
 	if (match(url, /[?&]flag=/))
 		return url;
-	return url + (match(url, /\?/) ? '&' : '?') + 'flag=clash';
+	return url + (match(url, /\?/) ? '&' : '?') + 'flag=' + flag;
 }
 
-function provider_dns_user_agent(ua) {
-	if (!isEmpty(ua) && match(lc(ua), /clash|mihomo|stash/))
-		return ua;
-	return 'clash';
+/* Panels that only look at the User-Agent get one matching the flag. */
+function provider_dns_user_agent(flag) {
+	return (flag === 'meta') ? 'clash.meta' : 'clash';
 }
 
 function strip_yaml_comment(value) {
@@ -409,42 +273,9 @@ function yaml_list(value) {
 	return result;
 }
 
-/* YAML flow mapping values are untyped scalars; restore the few types the
-   node converter compares strictly (bool/int). Everything else stays a
-   string, which is also what the JSON path produces for quoted values. */
-function yaml_flow_scalar(value) {
-	value = trim(strip_yaml_comment(trim(value || '')));
-	if (match(value, /^".*"$/) || match(value, /^'.*'$/))
-		return yaml_scalar(value);
-	if (value === 'true')
-		return true;
-	if (value === 'false')
-		return false;
-	if (value === 'null' || value === '~')
-		return null;
-	if (match(value, /^-?\d+$/))
-		return int(value);
-	if (match(value, /^\[.*\]$/))
-		return map(yaml_list(value), (item) => yaml_flow_scalar(item));
-	if (match(value, /^\{.*\}$/)) {
-		const nested = {};
-		for (let pair in split_yaml_list(substr(value, 1, length(value) - 2))) {
-			const sep = index(pair, ':');
-			if (sep <= 0)
-				continue;
-			const key = yaml_scalar(substr(pair, 0, sep));
-			if (!isEmpty(key))
-				nested[key] = yaml_flow_scalar(substr(pair, sep + 1));
-		}
-		return nested;
-	}
-	return value;
-}
-
-/* Parse Clash/Mihomo flow mappings: {name: example, port: 443, tls: true}
-   Such mappings are valid YAML but not JSON (unquoted keys/values), so the
-   JSON parser rejects them and the nodes are silently dropped. */
-
+/* Node YAML is decoded by `sing-box tools yaml-proxies` in decodeSubscription,
+   so no flow-mapping parser is needed here; the helpers above only serve the
+   dns section of the subscription response. */
 
 const provider_dns_keys = ['proxy-server-nameserver', 'nameserver', 'default-nameserver'];
 
@@ -508,8 +339,9 @@ function load_manual_dns_overrides() {
 		const hash = uci.get(uciconfig, section['.name'], 'subscription_hash');
 		if (isEmpty(hash))
 			return null;
-		const servers = uci.get(uciconfig, section['.name'], 'server') || [];
-		const bootstrap = uci.get(uciconfig, section['.name'], 'bootstrap') || [];
+		/* `list server` is the documented form; a single option still works. */
+		const servers = normalizeList(uci.get(uciconfig, section['.name'], 'server'));
+		const bootstrap = normalizeList(uci.get(uciconfig, section['.name'], 'bootstrap'));
 		const proxy = [], boot = [];
 		for (let value in servers) {
 			value = trim(value);
@@ -628,12 +460,52 @@ function parse_provider_dns(text) {
 
 function parse_provider_dns_response(text) {
 	let server = parse_provider_dns(text);
-	if (isEmpty(server)) {
+	/* Only a base64 payload can hide a dns section from the plain scan, so
+	   spare the decode for YAML, JSON and share-link lists. */
+	if (isEmpty(server) && type(text) === 'string' &&
+	    match(text, /^[A-Za-z0-9+\/=_\-\s]+$/)) {
 		const decoded = decodeBase64Str(text);
 		if (!isEmpty(decoded))
 			server = parse_provider_dns(decoded);
 	}
 	return server;
+}
+
+/* True when the payload already is a Clash/Mihomo configuration. It then
+   came from an identity the user chose, so it is taken as is and no other
+   variant is requested for its dns section. */
+function is_clash_config(text) {
+	if (isEmpty(text) || type(text) !== 'string')
+		return false;
+
+	/* A top-level `proxies:` key; indented lines are never top-level. */
+	for (let raw in split(text, '\n')) {
+		raw = rtrim(raw);
+		if (isEmpty(raw) || substr(raw, 0, 1) === '#' || substr(raw, 0, 1) === ' ')
+			continue;
+		if (match(raw, /^proxies\s*:/))
+			return true;
+	}
+	return false;
+}
+
+/* The Mihomo template first; the Clash one only when it carries no usable
+   DNS. A URL that takes no flag has nothing to ask for a second time. */
+function request_provider_dns(url, source) {
+	for (let flag in ['meta', 'clash']) {
+		const dns_url = provider_dns_url(url, flag);
+		if (dns_url === url)
+			return null;
+		const response = fetchSubscription(dns_url, provider_dns_user_agent(flag), update_proxy);
+		if (response.error)
+			log(sprintf('Subscription %s: %s template request failed (%s).', source, flag, response.error));
+		else if (!isEmpty(response.content)) {
+			const provider_dns = parse_provider_dns_response(response.content);
+			if (!isEmpty(provider_dns))
+				return provider_dns;
+		}
+	}
+	return null;
 }
 
 /* Prefer encrypted transports for node domains: DoH > DoH3 > DoT > QUIC >
@@ -686,10 +558,12 @@ function select_provider_bootstrap(list) {
 	return best;
 }
 
-/* Cheap literal check: avoids forking /sbin/validate_data twice per node. */
+/* Cheap literal check: avoids forking /sbin/validate_data twice per node.
+   An IPv6 literal always contains a colon; without that requirement a
+   single-label host made of hex characters only (e.g. "cafe") would pass. */
 function is_ip_address(value) {
 	return match(value, /^(\d{1,3}\.){3}\d{1,3}$/) != null ||
-		match(value, /^[0-9A-Fa-f:]+$/) != null;
+		(index(value, ':') >= 0 && match(value, /^[0-9A-Fa-f:]+$/) != null);
 }
 
 function apply_provider_dns(config, provider_dns) {
@@ -713,6 +587,144 @@ function apply_provider_dns(config, provider_dns) {
 		config.provider_dns_bootstrap = bootstrap;
 }
 /* Provider DNS parsing end */
+
+function collectSubscriptions() {
+	const seen_urls = {};
+	for (let configured_url in subscription_urls) {
+		const url = replace(configured_url, /#.*$/, '');
+		const source = subscription_origin(url);
+		if (seen_urls[url]) {
+			log(sprintf('Skipping duplicate subscription %s.', source));
+			continue;
+		}
+		seen_urls[url] = true;
+		const groupHash = md5(url);
+		node_cache[groupHash] = {};
+		const seen_configs = {};
+		reconcile_group[groupHash] = false;
+		log_node_detail(sprintf('%s Subscription %s', getTime(), source));
+
+		try {
+			const response = fetchSubscription(url, user_agent, update_proxy);
+			if (response.error) {
+				const reason = sprintf('Download failed (%s). Existing nodes preserved.', response.error);
+				log(sprintf('Subscription %s: %s', source, reason));
+				log_node_detail('  ' + reason);
+				continue;
+			}
+
+			/* A manual override wins over anything the subscription reports.
+			   Otherwise provider DNS normally comes from the same response as
+			   the nodes. Panels using UA-based format negotiation only include
+			   the dns section in their Clash YAML variants, so request those
+			   when the primary response carries no DNS: the Mihomo template
+			   first, the Clash one as the fallback. A response that already
+			   is a Clash config reflects a UA the user chose; it is taken as
+			   is. */
+			let provider_dns = null;
+			if (fetch_provider_dns === '1') {
+				if (groupHash in manual_dns_overrides) {
+					provider_dns = manual_dns_overrides[groupHash];
+					log(sprintf('Subscription %s: using the manual DNS override.', source));
+				} else {
+					provider_dns = parse_provider_dns_response(response.content);
+					if (isEmpty(provider_dns) && !is_clash_config(response.content))
+						provider_dns = request_provider_dns(url, source);
+				}
+			}
+
+			const nodes = decodeSubscription(response.content, true);
+
+			let count = 0, invalid = 0, filtered = 0, duplicate = 0;
+			node_rejections = {};
+			const label_occurrences = {};
+			let position = 0;
+			for (let node in nodes) {
+				position++;
+				node_rejection = null;
+				try {
+					let config;
+					if (!isEmpty(node))
+						config = parseSubscriptionNode(node, sing_features, reject_node);
+					if (isEmpty(config)) {
+						invalid++;
+						const label = type(node) === 'object' && (node.name || node.remarks);
+						log_node_detail(sprintf('  Invalid entry #%d%s: %s.', position,
+							label ? ' (' + substr(sprintf('%s', label), 0, 160) + ')' : '',
+							node_rejection || 'unsupported or invalid node'));
+						continue;
+					}
+					config.tls_utls = realityFingerprint(config, sing_features.with_utls);
+
+					const label = config.label;
+					config.label = null;
+					apply_provider_dns(config, provider_dns);
+					const confHash = md5(sprintf('%J', config));
+					config.label = label;
+
+					if (filter_check(config.label)) {
+						filtered++;
+						log_node_detail('  Filtered: ' + describe_node(config));
+					} else if (seen_configs[confHash]) {
+						duplicate++;
+						log_node_detail('  Duplicate: ' + describe_node(config));
+					} else {
+						const occurrence = (label_occurrences[label] || 0) + 1;
+						label_occurrences[label] = occurrence;
+						const nameHash = md5(groupHash + ':' + label +
+							(occurrence > 1 ? ':' + occurrence : ''));
+
+						if (node_cache[groupHash][nameHash]) {
+							duplicate++;
+							log_node_detail('  Duplicate: ' + describe_node(config));
+							continue;
+						}
+
+						/* An explicit value from the subscription wins; the
+						   global switch is only a fallback for sources that do
+						   not express a preference. Non-TLS nodes are always
+						   stored as '0' so a stale '1' cannot survive. */
+						if (config.tls !== '1') {
+							config.tls_insecure = '0';
+						} else if (config.tls_insecure !== '1' && config.tls_insecure !== '0') {
+							config.tls_insecure = (allow_insecure === '1') ? '1' : '0';
+						}
+						if (config.type in ['vless', 'vmess'] && isEmpty(config.packet_encoding))
+							config.packet_encoding = packet_encoding;
+
+						config.grouphash = groupHash;
+						config.__section_id = nameHash;
+						push(node_result, config);
+						seen_configs[confHash] = true;
+						node_cache[groupHash][nameHash] = config;
+
+						count++;
+						log_node_detail('  Accepted: ' + describe_node(config));
+					}
+				} catch (e) {
+					invalid++;
+					reject_node('node parsing error');
+					log_node_detail(sprintf('  Invalid entry #%d: node parsing error.', position));
+				}
+			}
+			reconcile_group[groupHash] = invalid === 0;
+
+			const reasons = map(keys(node_rejections), (reason) => sprintf('%s: %d', reason, node_rejections[reason]));
+			const summary = sprintf('%d/%d accepted, %d invalid, %d filtered, %d duplicate.%s%s',
+				count, length(nodes), invalid, filtered, duplicate,
+				length(reasons) ? ' Reasons: ' + join(', ', reasons) + '.' : '',
+				!count || invalid ? ' Preserving unmatched nodes.' : '');
+			log(sprintf('Subscription %s: %s', source, summary));
+			log_node_detail('  ' + summary);
+			log_node_detail('');
+		} catch (e) {
+			log_error(sprintf('Failed to process subscription %s', source), e);
+			log_node_detail('  Failed to process subscription. Existing unmatched nodes preserved.');
+		}
+	}
+
+}
+
 
 function main() {
 	collectSubscriptions();
