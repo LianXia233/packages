@@ -1,6 +1,6 @@
-# tools — luci-app-homeproxy 翻译维护与部署工具
+# tools — luci-app-homeproxy 翻译维护、部署与 ucode 检查工具
 
-维护本仓库 LuCI 翻译（`*/po/zh_Hans/*.po` → 路由器 `.lmo`）的辅助脚本，纯 Python、无 OpenWrt 构建依赖。
+维护本仓库 LuCI 翻译（`*/po/zh_Hans/*.po` → 路由器 `.lmo`）以及检查 ucode 源码的辅助脚本，纯 Python、无 OpenWrt 构建依赖。
 
 ## po2lmo.py — po → lmo 转换器
 
@@ -59,6 +59,27 @@ SSHX_HOST=... SSHX_PASSWORD=... py -I tools/sshx.py get remote local
 ```
 
 Git Bash 下注意：以 `/` 开头的参数会被 MSYS 改写成本地路径，命令前加 `MSYS_NO_PATHCONV=1`。
+
+## uc_decl_order.py — ucode 标识符先用后声明 / 未声明检查
+
+`ucode -c` 只编译不执行（并且会往当前目录写出字节码文件 `uc.out`），查不出两类标识符错误。ucode 按源码顺序解析名字：函数只能看见定义点**之前**出现的顶层 `const` / `let` / `function` 声明；声明在后面的名字、以及从未声明的名字，都会被编译成全局查找。严格模式（`ucode -S` 或脚本开头的 `'use strict';`）下执行到那一行即中止，报 `Reference error: access to undeclared variable`；非严格模式下静默取到 `null`。两种情况编译都能通过，只有脚本真正跑到那一行才暴露。
+
+```bash
+py -I tools/uc_decl_order.py luci-app-homeproxy                    # 目录：*.uc 与 rpcd ucode 后端
+py -I tools/uc_decl_order.py <file.uc> [<file.uc> ...]
+```
+
+逐文件输出两类结果，退出码 0 = 无发现、1 = 有发现、2 = 路径读不了：
+
+- `order`：函数引用了在其**定义之后**才声明的顶层绑定（引用点在顶层代码时，则是引用点之后才声明）
+- `undeclared`：标识符被引用，但全文件既没有声明、也没有 import，且不在内置名表里
+
+词法器会跳过字符串、模板插值、注释和正则字面量。
+
+局限，命中后需人工复核：
+
+- 启发式扫描，给出的是一份待复核清单，不是证明。`order` 只针对顶层绑定，函数体内**局部**变量先用后声明的情况不在检查范围内
+- 内置名表 `BUILTINS` 取自 ImmortalWrt/OpenWrt 当前钉住的 ucode 版本（fda347dd）：`lib.c` 的 76 个 stdlib 函数，加上解释器自行放入作用域的 `ARGV` 和 `global`，每个名字都用编译好的解释器核对过。`ENV`、`REPLACE` 在该版本**不是**全局，引用它们是真错误。ucode 升级带来新的内置函数、或脚本依赖宿主环境注入的隐式全局时，要同步补表，否则会被报成 `undeclared`
 
 ## 验证翻译是否生效
 
